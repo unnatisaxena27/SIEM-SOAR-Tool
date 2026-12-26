@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Aegis NG: SIEM + SOAR console</title>
+<meta name="claude:search" content="A simulated security operations console combining SIEM alerts and SOAR playbooks. Four agents collect, score, respond and learn from analyst verdicts and pasted threat indicators, with an hourly tuning cycle.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#eef2f4;--panel:#fff;--ink:#13262f;--mute:#566c76;--line:#cbd7dc;--accent:#a85b00;--hot:#b3261e;--ok:#17735a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e2029;--panel:#152c37;--ink:#e3eef2;--mute:#94adb8;--line:#2a4653;--accent:#f2a93b;--hot:#ff7b72;--ok:#5fd0ab;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e2029;--panel:#152c37;--ink:#e3eef2;--mute:#94adb8;--line:#2a4653;--accent:#f2a93b;--hot:#ff7b72;--ok:#5fd0ab;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:16px}
+h1{margin:0;font-size:26px}h2{font-size:16px;margin:24px 0 8px}p{margin:4px 0;color:var(--mute)}
+button,select,textarea,input{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 10px}
+button{cursor:pointer}button:focus-visible{outline:2px solid var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));border:1px solid var(--line);background:var(--panel);margin-top:16px}
+.agent{padding:12px;border-top:4px solid var(--accent);border-right:1px solid var(--line)}
+.agent b{font-size:15px}.agent strong{display:block;font-size:28px}
+.scroll{overflow-x:auto;background:var(--panel);border:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;min-width:760px}th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:500}.hot{color:var(--hot);font-weight:700}.ok{color:var(--ok)}
+textarea{width:100%;min-height:70px}
+#log{max-height:180px;overflow:auto;background:var(--panel);border:1px solid var(--line);padding:8px 12px}
+</style></head><body><main>
+<h1>Aegis NG</h1>
+<p>Demo mode: all alerts and response actions are simulated. No live product is connected.</p>
+<div class="row"><button id="run">Pause stream</button><button id="evo">Evolve now</button><span id="next"></span><button id="reset">Reset learning</button></div>
+
+<div class="agents" id="agents"></div>
+
+<h2>SIEM sources</h2><div class="row" id="src"></div>
+<h2>SOAR engine</h2><div class="row"><select id="soar" aria-label="SOAR engine"><option>Splunk SOAR</option><option>CrowdStrike Falcon Fusion</option><option>Microsoft Sentinel playbooks</option><option>Cortex XSOAR</option></select><span>High-impact actions wait for your approval.</span></div>
+
+<h2>Incidents</h2>
+<p>Mark each verdict to teach the agents.</p>
+<div class="scroll"><table><thead><tr><th>Time</th><th>Source</th><th>Detection</th><th>Indicator</th><th>Score</th><th>Response</th><th>Your verdict</th></tr></thead><tbody id="rows"></tbody></table></div>
+
+<h2>Teach with threat intelligence</h2>
+<p>Paste IPs or CVE IDs, or load a downloaded feed file (for example, the CISA KEV JSON).</p>
+<textarea id="ioc" placeholder="203.0.113.66, CVE-2021-44228"></textarea>
+<div class="row"><button id="add">Add indicators</button><input type="file" id="file" accept=".json,.csv,.txt" aria-label="Load feed file"><span id="msg" role="status"></span></div>
+
+<h2>Evolution log</h2><div id="log"></div>
+</main>
+<script>
+const SRC=["Splunk","CrowdStrike NG-SIEM","QRadar","Microsoft Sentinel","SentinelOne","Wazuh"];
+const RULES=[["Brute-force login",50,"Block source IP"],["Encoded PowerShell",65,"Isolate host"],["Impossible travel",55,"Revoke sessions"],["Ransomware file activity",82,"Isolate host"],["Web exploit attempt",60,"Add firewall rule"],["DNS tunnelling",58,"Sinkhole domain"],["Port scan",35,"Open ticket"]];
+const HIGH=["Isolate host","Revoke sessions"];
+const fresh=()=>({w:{},th:65,intel:[],tp:0,fp:0,gen:0,last:Date.now(),log:[],seen:0,acted:0});
+let S=fresh(),A=[],on=true,off={};
+try{S=Object.assign(fresh(),JSON.parse(localStorage.getItem("aegis")||"{}"))}catch(e){}
+const $=id=>document.getElementById(id),save=()=>{try{localStorage.setItem("aegis",JSON.stringify(S))}catch(e){}};
+const pick=a=>a[Math.random()*a.length|0];
+function log(m){S.log.unshift(new Date().toLocaleString()+": "+m);S.log=S.log.slice(0,40);save()}
+
+function tick(){
+ if(!on)return;
+ const live=SRC.filter(s=>!off[s]);if(!live.length)return;
+ // Collector: normalise an event
+ const r=pick(RULES),hit=S.intel.length&&Math.random()<.2;
+ const ind=hit?pick(S.intel):"198.51.100."+(1+Math.random()*254|0);
+ // Analyst: score with learned weight and intel
+ const score=Math.max(0,Math.min(100,Math.round(r[1]+(S.w[r[0]]||0)+(hit?30:0)+Math.random()*14-7)));
+ // Responder: choose a playbook
+ let act="Log only",wait=false;
+ if(score>=S.th){act=r[2];wait=HIGH.includes(act);if(!wait)S.acted++}
+ A.unshift({t:new Date().toLocaleTimeString(),s:pick(live),r:r[0],ind,hit,score,act,wait,v:"",e:$("soar").value});
+ A=A.slice(0,12);S.seen++;save();draw();
+}
+function draw(){
+ const agents=[["Collector",S.seen,"events normalised from "+SRC.filter(s=>!off[s]).length+" sources"],["Analyst",S.th,"current alert threshold"],["Responder",S.acted,"simulated playbook actions"],["Learner","Gen "+S.gen,S.tp+" true, "+S.fp+" false, "+S.intel.length+" indicators"]];
+ $("agents").innerHTML=agents.map(a=>`<div class="agent"><b>${a[0]} agent</b><strong>${a[1]}</strong><p>${a[2]}</p></div>`).join("");
+ $("rows").innerHTML=A.map((a,i)=>`<tr><td>${a.t}</td><td>${a.s}</td><td>${a.r}</td><td>${a.ind}${a.hit?' <span class="hot">intel match</span>':''}</td><td class="${a.score>=S.th?'hot':''}">${a.score}</td><td>${a.wait?`<button data-i="${i}" data-a="ok">Approve: ${a.act}</button>`:a.act}<br><small>${a.e}</small></td><td>${a.v||`<button data-i="${i}" data-a="tp">True</button> <button data-i="${i}" data-a="fp">False</button>`}</td></tr>`).join("");
+ $("log").innerHTML=S.log.map(l=>`<div>${l}</div>`).join("")||"No learning yet. Give a verdict or press Evolve now.";
+}
+// pointerdown keeps clicks reliable while the table refreshes
+$("rows").addEventListener("click",e=>{
+ const b=e.target.closest("button");if(!b)return;const a=A[b.dataset.i],k=b.dataset.a;
+ if(k==="ok"){a.wait=false;S.acted++;log("Approved (simulated): "+a.act+" for "+a.ind)}
+ else{const good=k==="tp";a.v=good?"True positive":"False positive";if(!good)a.wait=false;good?S.tp++:S.fp++;
+  S.w[a.r]=Math.max(-30,Math.min(25,(S.w[a.r]||0)+(good?5:-8)));log("Learned from verdict: "+a.r+" weight is now "+S.w[a.r])}
+ draw();
+});
+function evolve(){
+ const n=S.tp+S.fp,rate=n?S.fp/n:null,old=S.th;
+ if(n>=5){if(rate>.4)S.th=Math.min(85,S.th+3);else if(rate<.15)S.th=Math.max(50,S.th-2)}
+ S.gen++;S.last=Date.now();
+ log(`Generation ${S.gen}: threshold ${old} to ${S.th} (${n<5?"needs 5 verdicts to tune":"false-positive rate "+Math.round(rate*100)+"%"})`);draw();
+}
+function learn(text){
+ const found=text.match(/CVE-\d{4}-\d{4,7}|\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/gi)||[];
+ const before=S.intel.length;S.intel=[...new Set(S.intel.concat(found.map(x=>x.toUpperCase())))].slice(-3000);
+ const n=S.intel.length-before;$("msg").textContent=found.length?`Added ${n} new indicators`:"No IPs or CVE IDs found";
+ if(n)log("Intel learned: "+n+" indicators");draw();
+}
+$("add").onclick=()=>{learn($("ioc").value);$("ioc").value=""};
+$("file").onchange=e=>{const f=e.target.files[0];if(f)f.text().then(learn)};
+$("run").onclick=e=>{on=!on;e.target.textContent=on?"Pause stream":"Resume stream"};
+$("evo").onclick=evolve;
+$("reset").onclick=e=>{if(e.target.textContent!=="Confirm reset"){e.target.textContent="Confirm reset";return}S=fresh();A=[];e.target.textContent="Reset learning";save();draw()};
+$("src").innerHTML=SRC.map(s=>`<label><input type="checkbox" checked value="${s}"> ${s}</label>`).join("");
+$("src").onchange=e=>{off[e.target.value]=!e.target.checked;draw()};
+setInterval(()=>{const left=3600000-(Date.now()-S.last);if(left<=0)evolve();else $("next").textContent="Next evolution in "+Math.ceil(left/60000)+" min"},1000);
+setInterval(tick,5000);
+draw();tick();tick();tick();
+</script></body></html>
